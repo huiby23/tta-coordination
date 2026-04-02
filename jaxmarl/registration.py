@@ -1,33 +1,3 @@
-from .environments import (
-    # SimpleMPE,
-    # SimpleTagMPE,
-    # SimpleWorldCommMPE,
-    # SimpleSpreadMPE,
-    # SimpleCryptoMPE,
-    # SimpleSpeakerListenerMPE,
-    # SimpleFacmacMPE,
-    # SimpleFacmacMPE3a,
-    # SimpleFacmacMPE6a,
-    # SimpleFacmacMPE9a,
-    # SimplePushMPE,
-    # SimpleAdversaryMPE,
-    # SimpleReferenceMPE,
-    # SMAX,
-    # HeuristicEnemySMAX,
-    # LearnedPolicyEnemySMAX,
-    # SwitchRiddle,
-    # Ant,
-    # Humanoid,
-    # Hopper,
-    # Walker2d,
-    # HalfCheetah,
-    # InTheGrid,
-    # InTheGrid_2p,
-    # Hanabi,
-    Overcooked,
-    # CoinGame,
-    ToyCoop,
-)
 import inspect
 import pdb
 def filter_kwargs(kwargs, class_):
@@ -42,6 +12,8 @@ def make(env_id: str, **env_kwargs):
 
     # Toy Coop
     if env_id == "ToyCoop":
+        from .environments.toy_coop.toy_coop import ToyCoop
+
         env_kwargs = filter_kwargs(env_kwargs, ToyCoop)
         env = ToyCoop(**env_kwargs)
 
@@ -135,8 +107,15 @@ def make(env_id: str, **env_kwargs):
 
     # 7. Overcooked
     elif env_id == "overcooked":
+        from .environments.overcooked.overcooked import Overcooked
+
         env_kwargs = filter_kwargs(env_kwargs, Overcooked)
         env = Overcooked(**env_kwargs)
+    elif env_id == "overcooked_v2":
+        from .environments.overcooked_v2.overcooked import OvercookedV2
+
+        env_kwargs = filter_kwargs(env_kwargs, OvercookedV2)
+        env = OvercookedV2(**env_kwargs)
 
     # 8. Coin Game
     elif env_id == "coin_game":
@@ -172,6 +151,7 @@ registered_envs = [
     "storm_2p",
     "hanabi",
     "overcooked",
+    "overcooked_v2",
     "coin_game",
     "ToyCoop"
 ]

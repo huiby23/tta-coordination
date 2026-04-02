@@ -13,7 +13,7 @@ dependencies = {file = ["requirements/requirements.txt"]}
 [project]
 name = "jaxmarl"
 readme = "README.md"
-description = "Multi-Agent Reinforcement Learning with JAX"
+description = "Merged CEC + JaxMARL codebase for zero-shot multi-agent coordination experiments"
 authors = [
     {name = "Foerster Lab for AI Research", email = "arutherford@robots.ox.ac.uk"},
   ]
@@ -33,5 +33,4 @@ classifiers = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/FLAIROx/JaxMARL"
-"Bug Tracker" = "https://github.com/FLAIROx/JaxMARL/issues"
+"Upstream JaxMARL" = "https://github.com/FLAIROx/JaxMARL"

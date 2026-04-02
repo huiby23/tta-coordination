@@ -19,65 +19,25 @@ import hydra
 from omegaconf import OmegaConf
 
 import jaxmarl
-from jaxmarl.wrappers.baselines import LogWrapper
-from jaxmarl.environments.overcooked import overcooked_layouts
 
 import wandb
 import functools
 import pdb
 from jax_tqdm import scan_tqdm
+from env_adapter import (
+    get_action_space,
+    get_observation_space,
+    get_batched_agent_positions,
+    has_layout_env,
+    initialize_environment as initialize_environment_common,
+    is_overcooked_env,
+    wrap_env,
+)
+from wandb_utils import build_wandb_init_kwargs
 
 
 def initialize_environment(config):
-    layout_name = config["ENV_KWARGS"]["layout"]
-    config['layout_name'] = layout_name
-    config["ENV_KWARGS"]["layout"] = overcooked_layouts[layout_name]
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-
-    if config["ENV_NAME"] == "overcooked":
-        temp_reset = lambda key: env.custom_reset(key, random_reset=True, shuffle_inv_and_pot=False, layout=env.layout)
-        reset_env = jax.jit(temp_reset)
-        def gen_held_out(runner_state, unused):
-            (i,) = runner_state
-            _, ho_state = reset_env(jax.random.key(i))
-            res = (ho_state.goal_pos, ho_state.wall_map, ho_state.pot_pos)
-            carry = (i+1,)
-            return carry, res
-        carry, res = jax.lax.scan(gen_held_out, (0,), jnp.arange(100), 100)
-        ho_goal, ho_wall, ho_pot = [], [], []
-        for layout_name, padded_layout in overcooked_layouts.items():  # add hand crafted ones to heldout set
-            if "padded" in layout_name:
-                _, ho_state = env.custom_reset(jax.random.PRNGKey(0), random_reset=False, shuffle_inv_and_pot=False, layout=padded_layout)
-                ho_goal.append(ho_state.goal_pos)
-                ho_wall.append(ho_state.wall_map)
-                ho_pot.append(ho_state.pot_pos)
-        ho_goal = jnp.stack(ho_goal, axis=0)
-        ho_wall = jnp.stack(ho_wall, axis=0)
-        ho_pot = jnp.stack(ho_pot, axis=0)
-        ho_goal = jnp.concatenate([res[0], ho_goal], axis=0)
-        ho_wall = jnp.concatenate([res[1], ho_wall], axis=0)
-        ho_pot = jnp.concatenate([res[2], ho_pot], axis=0)
-        env.held_out_goal, env.held_out_wall, env.held_out_pot = (ho_goal, ho_wall, ho_pot)
-    elif config["ENV_NAME"] == "ToyCoop":
-        # Generate 100 held-out states for ToyCoop
-        @scan_tqdm(100)
-        def gen_held_out_toycoop(runner_state, unused):
-            (i,) = runner_state
-            key = jax.random.key(i)
-            state = env.custom_reset_fn(key, random_reset=True)
-            res = (state.agent_pos, state.goal_pos, state.other_goal_pos)
-            carry = (i+1,)
-            return carry, res
-        
-        carry, res = jax.lax.scan(gen_held_out_toycoop, (0,), jnp.arange(100), 100)
-        ho_agent_pos, ho_goal_pos, ho_other_goal_pos = res
-        
-        # Set the held-out states in the environment
-        env.held_out_agent_pos = ho_agent_pos
-        env.held_out_goal_pos = ho_goal_pos
-        env.held_out_other_goal_pos = ho_other_goal_pos
-    config["obs_dim"] = env.observation_space(env.agents[0]).shape
-    return env
+    return initialize_environment_common(config)
 
 class ScannedRNN(nn.Module):
     @functools.partial(
@@ -116,12 +76,12 @@ class ActorCriticRNN(nn.Module):
     @nn.compact
     def __call__(self, hidden, x):
         obs, dones, agent_positions = x
+        use_large_encoder = is_overcooked_env(self.config["ENV_NAME"]) or "9" in str(
+            self.config.get("layout_name", "")
+        )
         if self.config["GRAPH_NET"]:
             batch_size, num_envs, flattened_obs_dim = obs.shape
-            if self.config["ENV_NAME"] == "overcooked":
-                reshaped_obs = obs.reshape(-1, 7,7,26)
-            else:
-                reshaped_obs = obs.reshape(-1, 5,5,4)
+            reshaped_obs = obs.reshape(-1, *self.config["obs_shape"])
             # reshaped_obs = obs.reshape(-1, *self.config["obs_dim"])
             # # use 2 conv nets
             # embedding = nn.Conv(
@@ -140,14 +100,14 @@ class ActorCriticRNN(nn.Module):
             # embedding = nn.relu(embedding)
 
             embedding = nn.Conv(
-                features=64 if "9" in self.config['layout_name'] else 2 * self.config["FC_DIM_SIZE"],
+                features=64 if use_large_encoder else 2 * self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
             )(reshaped_obs)
             embedding = nn.relu(embedding)
             embedding = nn.Conv(
-                features=32 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"],
+                features=32 if use_large_encoder else self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
@@ -164,7 +124,7 @@ class ActorCriticRNN(nn.Module):
         embedding = nn.relu(embedding)
 
         embedding = nn.Dense(
-            self.config["FC_DIM_SIZE"] * 2 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            self.config["FC_DIM_SIZE"] * 2 if use_large_encoder else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(embedding)
         embedding = nn.relu(embedding)
 
@@ -191,7 +151,7 @@ class ActorCriticRNN(nn.Module):
             self.config["GRU_HIDDEN_DIM"] // 2, kernel_init=orthogonal(2), bias_init=constant(0.0)
         )(actor_mean)
         actor_mean = nn.relu(actor_mean)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             actor_mean = nn.Dense(self.config["GRU_HIDDEN_DIM"] // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 actor_mean
             )
@@ -214,7 +174,7 @@ class ActorCriticRNN(nn.Module):
             critic
         )
         critic = nn.relu(critic)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             critic = nn.Dense(self.config["FC_DIM_SIZE"] * 3 // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 critic
             )
@@ -272,8 +232,8 @@ def make_train(config, update_step=0):
         if config["SCALE_CLIP_EPS"]
         else config["CLIP_EPS"]
     )
-    config["obs_dim"] = env.observation_space(env.agents[0]).shape
-    env = LogWrapper(env, env_params={'random_reset_fn': config['ENV_KWARGS']['random_reset_fn']})
+    config["obs_dim"] = get_observation_space(env, env.agents[0]).shape
+    env = wrap_env(env, config)
 
     def linear_schedule(count):
         frac = (
@@ -286,11 +246,11 @@ def make_train(config, update_step=0):
 
     def train(rng, frozen_param_stack, model_params=None, update_step=0, num_stacked_params=1):
         # INIT NETWORK
-        network = ActorCriticRNN(env.action_space(env.agents[0]).n, config=config)
+        network = ActorCriticRNN(get_action_space(env, env.agents[0]).n, config=config)
         rng, _rng = jax.random.split(rng)
         # get flattened obs dim
         flattened_obs_dim = 1
-        for dim in env.observation_space(env.agents[0]).shape:
+        for dim in get_observation_space(env, env.agents[0]).shape:
             flattened_obs_dim *= dim
         init_x = (
             jnp.zeros(
@@ -337,7 +297,9 @@ def make_train(config, update_step=0):
                 # SELECT ACTION
                 rng, _rng = jax.random.split(rng)
                 obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
-                agent_positions = {'agent_0': env_state.env_state.agent_pos, 'agent_1': env_state.env_state.agent_pos}  
+                agent_positions = get_batched_agent_positions(
+                    env_state, config["ENV_NAME"], env.agents
+                )
                 agent_positions = batchify(agent_positions, env.agents, config["NUM_ACTORS"])
                 ac_in = (
                     obs_batch[np.newaxis, :],
@@ -410,7 +372,9 @@ def make_train(config, update_step=0):
             # CALCULATE ADVANTAGE
             train_state, env_state, last_obs, last_done, hstate, rng = runner_state
             last_obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
-            agent_positions = {'agent_0': env_state.env_state.agent_pos, 'agent_1': env_state.env_state.agent_pos}
+            agent_positions = get_batched_agent_positions(
+                env_state, config["ENV_NAME"], env.agents
+            )
             agent_positions = batchify(agent_positions, env.agents, config["NUM_ACTORS"])
             ac_in = (
                 last_obs_batch[np.newaxis, :],
@@ -641,15 +605,9 @@ def main(config):
         finetune_appendage += "_no_lstm"
     if config['ENV_KWARGS']['incentivize_strat'] != 2:
         finetune_appendage += f"_incentivize_strat_{config['ENV_KWARGS']['incentivize_strat']}"
-    wandb.init(
-        entity=config["ENTITY"],
-        project=config["PROJECT"],
-        tags=["IPPO", "RNN", "FCP"],
-        config=config,
-        mode=config["WANDB_MODE"]
-    )
+    wandb.init(**build_wandb_init_kwargs(config, "fcp", ["IPPO", "RNN", "FCP"]))
     filepath = f"ckpts/ippo/{config['ENV_NAME']}"
-    if config["ENV_NAME"] == "overcooked":
+    if has_layout_env(config["ENV_NAME"]):
         filepath += f"/{config['ENV_KWARGS']['layout']}"
     filepath = f'{filepath}/ik{config["ENV_KWARGS"]["random_reset"]}/{config["ENV_KWARGS"]["random_reset_fn"]}/graph{config["GRAPH_NET"]}'
 
@@ -688,7 +646,7 @@ def main(config):
     elif config['TRAIN_KWARGS']['finetune']:
         print("Loading finetune checkpoint")
         ik_filepath = f"ckpts/ippo/{config['ENV_NAME']}"
-        if config["ENV_NAME"] == "overcooked":
+        if has_layout_env(config["ENV_NAME"]):
             ik_filepath += f"/{config['ENV_KWARGS']['layout']}"
         ik_filepath += f"/ikTrue/graph{config['GRAPH_NET']}"
         with open(f"{ik_filepath}/seed{config['SEED']}_ckpt19_improved.pkl", "rb") as f:
@@ -828,6 +786,7 @@ def main(config):
     
     print(f"Saved model to {filepath}/fcp_seed{config['SEED']}_ckpt{config['TRAIN_KWARGS']['ckpt_id']}{finetune_appendage}.pkl")
     print(f"Finished training for seed {config['SEED']} with ckpt {config['TRAIN_KWARGS']['ckpt_id']}")
+    wandb.finish()
     print(f"--------------------------------")
     
     

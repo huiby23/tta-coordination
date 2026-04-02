@@ -953,8 +953,33 @@ def make_counter_circuit_9x9(rng, ik=False, num_default_walls=59):
 
     return jax.lax.cond(ik, ik_counter_circuit, default_counter_circuit, rng, counter_circuit_array)
 
+class LazyOvercookedLayouts(dict):
+    def __missing__(self, key):
+        lazy_layout_builders = {
+            "cramped_room_9": lambda: make_cramped_room_9x9(
+                jax.random.PRNGKey(0), ik=False
+            ),
+            "asymm_advantages_9": lambda: make_asymm_advantages_9x9(
+                jax.random.PRNGKey(0), ik=False
+            ),
+            "coord_ring_9": lambda: make_coord_ring_9x9(
+                jax.random.PRNGKey(0), ik=False
+            ),
+            "counter_circuit_9": lambda: make_counter_circuit_9x9(
+                jax.random.PRNGKey(0), ik=False
+            ),
+            "forced_coord_9": lambda: make_forced_coord_9x9(
+                jax.random.PRNGKey(0), ik=False
+            ),
+        }
+        if key not in lazy_layout_builders:
+            raise KeyError(key)
+        value = lazy_layout_builders[key]()
+        self[key] = value
+        return value
 
-overcooked_layouts = {
+
+overcooked_layouts = LazyOvercookedLayouts({
     "cramped_room" : FrozenDict(cramped_room),
     "squeezed_room_drawn" : layout_grid_to_dict(squeezed_room_drawn),
     "asymm_advantages" : FrozenDict(asymm_advantages),
@@ -970,12 +995,7 @@ overcooked_layouts = {
     "hallway_halting" : layout_grid_to_dict(hallway_halting),
     "column_control" : layout_grid_to_dict(column_control),
     'harder_counter_circuit': layout_grid_to_dict(harder_counter_circuit_padded),
-    'cramped_room_9': make_cramped_room_9x9(jax.random.PRNGKey(0), ik=False),
-    'asymm_advantages_9': make_asymm_advantages_9x9(jax.random.PRNGKey(0), ik=False),
-    'coord_ring_9': make_coord_ring_9x9(jax.random.PRNGKey(0), ik=False),
-    'counter_circuit_9': make_counter_circuit_9x9(jax.random.PRNGKey(0), ik=False),
-    'forced_coord_9': make_forced_coord_9x9(jax.random.PRNGKey(0), ik=False),
-}
+})
 
 
 if __name__ == "__main__":

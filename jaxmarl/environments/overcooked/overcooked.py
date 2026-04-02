@@ -253,8 +253,14 @@ class Overcooked(MultiAgentEnv):
 
         random_reset_fn = lambda k: jax.lax.cond(params['random_reset_fn'] == 'reset_all', random_og_5, random_counter_circuit, k)
         obs, state = jax.lax.cond(self.random_reset, random_reset_fn, jitted_reset, key)
-        key = jax.random.split(key)[0]
-        (obs, state) = jax.lax.cond(jnp.logical_and(check_match(state), self.check_held_out), random_og_5, lambda k: (obs, state), key)
+        if self.check_held_out and self.held_out_goal is not None:
+            key = jax.random.split(key)[0]
+            (obs, state) = jax.lax.cond(
+                check_match(state),
+                random_og_5,
+                lambda k: (obs, state),
+                key,
+            )
         
         return lax.stop_gradient(obs), lax.stop_gradient(state)
     

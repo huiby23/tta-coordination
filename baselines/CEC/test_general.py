@@ -21,10 +21,6 @@ import gc
 # from sklearn.manifold import TSNE
 
 import jaxmarl
-from jaxmarl.wrappers.baselines import LogWrapper
-from jaxmarl.environments.overcooked import overcooked_layouts
-from jaxmarl.environments.overcooked.layouts import make_counter_circuit_9x9, make_forced_coord_9x9, make_coord_ring_9x9, make_asymm_advantages_9x9, make_cramped_room_9x9
-
 
 import imageio
 import matplotlib.pyplot as plt
@@ -36,79 +32,19 @@ from jax_tqdm import scan_tqdm
 import pandas as pd
 from tqdm import tqdm
 # import tsnex
+from env_adapter import (
+    default_reference_layout,
+    get_stacked_agent_positions,
+    has_layout_env,
+    initialize_environment as initialize_environment_common,
+    is_overcooked_env,
+    render_env_states,
+    wrap_env,
+)
 
 
 def initialize_environment(config):
-    layout_name = config["ENV_KWARGS"]["layout"]
-    config['layout_name'] = layout_name
-    config["ENV_KWARGS"]["layout"] = overcooked_layouts[layout_name]
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-
-    if config["ENV_NAME"] == "overcooked":
-        def reset_env(key):
-            def reset_sub_dict(key, fn):
-                key, subkey = jax.random.split(key)
-                sampled_layout_dict = fn(subkey, ik=True)
-                temp_o, temp_s = env.custom_reset(key, layout=sampled_layout_dict, random_reset=False, shuffle_inv_and_pot=False)
-                key, subkey = jax.random.split(key)
-                return (temp_o, temp_s), key
-                
-            asymm_reset, key = reset_sub_dict(key, make_asymm_advantages_9x9)
-            coord_ring_reset, key = reset_sub_dict(key, make_coord_ring_9x9)
-            counter_circuit_reset, key = reset_sub_dict(key, make_counter_circuit_9x9)
-            forced_coord_reset, key = reset_sub_dict(key, make_forced_coord_9x9)
-            cramped_room_reset, key = reset_sub_dict(key, make_cramped_room_9x9)
-            layout_resets = [asymm_reset, coord_ring_reset, counter_circuit_reset, forced_coord_reset, cramped_room_reset]
-            # stack all layouts
-            stacked_layout_reset = jax.tree_map(lambda *x: jnp.stack(x), *layout_resets)
-            # sample an index from 0 to 4
-            index = jax.random.randint(key, (), minval=0, maxval=5)
-            sampled_reset = jax.tree_map(lambda x: x[index], stacked_layout_reset)
-            return sampled_reset
-        @scan_tqdm(100)
-        def gen_held_out(runner_state, unused):
-            (i,) = runner_state
-            _, ho_state = reset_env(jax.random.key(i))
-            res = (ho_state.goal_pos, ho_state.wall_map, ho_state.pot_pos)
-            carry = (i+1,)
-            return carry, res
-        carry, res = jax.lax.scan(gen_held_out, (0,), jnp.arange(100), 100)
-        ho_goal, ho_wall, ho_pot = [], [], []
-        for layout_name, layout_dict in overcooked_layouts.items():  # add hand crafted ones to heldout set
-            if "9" in layout_name:
-                _, ho_state = env.custom_reset(jax.random.PRNGKey(0), random_reset=False, shuffle_inv_and_pot=False, layout=layout_dict)
-                ho_goal.append(ho_state.goal_pos)
-                ho_wall.append(ho_state.wall_map)
-                ho_pot.append(ho_state.pot_pos)
-        ho_goal = jnp.stack(ho_goal, axis=0)
-        ho_wall = jnp.stack(ho_wall, axis=0)
-        ho_pot = jnp.stack(ho_pot, axis=0)
-        ho_goal = jnp.concatenate([res[0], ho_goal], axis=0)
-        ho_wall = jnp.concatenate([res[1], ho_wall], axis=0)
-        ho_pot = jnp.concatenate([res[2], ho_pot], axis=0)
-        env.held_out_goal, env.held_out_wall, env.held_out_pot = (ho_goal, ho_wall, ho_pot)
-    if config["ENV_NAME"] == "ToyCoop":
-        # Generate 100 held-out states for ToyCoop
-        @scan_tqdm(100)
-        def gen_held_out_toycoop(runner_state, unused):
-            (i,) = runner_state
-            key = jax.random.key(i)
-            state = env.custom_reset_fn(key, random_reset=True)
-            res = (state.agent_pos, state.goal_pos, state.other_goal_pos)
-            carry = (i+1,)
-            return carry, res
-        
-        carry, res = jax.lax.scan(gen_held_out_toycoop, (0,), jnp.arange(100), 100)
-        ho_agent_pos, ho_goal_pos, ho_other_goal_pos = res
-        
-        # Set the held-out states in the environment
-        env.held_out_agent_pos = ho_agent_pos
-        env.held_out_goal_pos = ho_goal_pos
-        env.held_out_other_goal_pos = ho_other_goal_pos
-        config["obs_dim"] = (5,5,4)
-    else:
-        config["obs_dim"] = env.observation_space(env.agents[0]).shape
-    return env
+    return initialize_environment_common(config)
 
 
 class ScannedRNN(nn.Module):
@@ -148,22 +84,22 @@ class ActorCriticRNN(nn.Module):
     @nn.compact
     def __call__(self, hidden, x):
         obs, dones, agent_positions = x
+        use_large_encoder = is_overcooked_env(self.config["ENV_NAME"]) or "9" in str(
+            self.config.get("layout_name", "")
+        )
         if self.config["GRAPH_NET"]:
             batch_size, num_envs, flattened_obs_dim = obs.shape
-            if self.config["ENV_NAME"] == "overcooked":
-                reshaped_obs = obs.reshape(-1, 7,7,26)
-            else:
-                reshaped_obs = obs.reshape(-1, 5,5,4)
+            reshaped_obs = obs.reshape(-1, *self.config["obs_shape"])
 
             embedding = nn.Conv(
-                features=64 if "9" in self.config['layout_name'] else 2 * self.config["FC_DIM_SIZE"],
+                features=64 if use_large_encoder else 2 * self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
             )(reshaped_obs)
             embedding = nn.relu(embedding)
             embedding = nn.Conv(
-                features=32 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"],
+                features=32 if use_large_encoder else self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
@@ -180,7 +116,7 @@ class ActorCriticRNN(nn.Module):
         embedding = nn.relu(embedding)
 
         embedding = nn.Dense(
-            self.config["FC_DIM_SIZE"] * 2 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            self.config["FC_DIM_SIZE"] * 2 if use_large_encoder else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(embedding)
         embedding = nn.relu(embedding)
 
@@ -207,7 +143,7 @@ class ActorCriticRNN(nn.Module):
             self.config["GRU_HIDDEN_DIM"] // 2, kernel_init=orthogonal(2), bias_init=constant(0.0)
         )(actor_mean)
         actor_mean = nn.relu(actor_mean)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             actor_mean = nn.Dense(self.config["GRU_HIDDEN_DIM"] // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 actor_mean
             )
@@ -230,7 +166,7 @@ class ActorCriticRNN(nn.Module):
             critic
         )
         critic = nn.relu(critic)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             critic = nn.Dense(self.config["FC_DIM_SIZE"] * 3 // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 critic
             )
@@ -255,7 +191,9 @@ def get_rollouts(model_param_1, model_param_2, config, env, network, seed=0):
         rng, _rng = jax.random.split(rng)
         obs_batch = jnp.stack([last_obs[a].flatten() for a in env.agents])
 
-        agent_positions = jnp.stack([env_state.env_state.agent_pos for a in env.agents])
+        agent_positions = get_stacked_agent_positions(
+            env_state, config["ENV_NAME"], env.agents
+        )
         ac_in = (
             obs_batch[np.newaxis, :],
             last_done[np.newaxis, :],
@@ -323,15 +261,10 @@ def main(config):
     if not config['LSTM']:
         finetune_appendage += "_no_lstm"
 
-    if config['ENV_NAME'] == "overcooked":
-        from jaxmarl.viz.overcooked_jitted_visualizer import render_fn
-    else:
-        from jaxmarl.viz.toy_coop_jitted_visualizer import render_fn
-
     config["ENV_KWARGS"]["shuffle_inv_and_pot"] = False
     config["ENV_KWARGS"]["check_held_out"] = False
     filepath = f"ckpts/ippo/{config['ENV_NAME']}"
-    if config["ENV_NAME"] == "overcooked":
+    if has_layout_env(config["ENV_NAME"]):
         filepath += f"/{config['ENV_KWARGS']['layout']}"
         filepath = f'{filepath}/ik{config["TEST_KWARGS"]["ik"]}/{config["ENV_KWARGS"]["random_reset_fn"]}/graph{config["GRAPH_NET"]}'
     else:
@@ -353,8 +286,14 @@ def main(config):
     iter_range = range(6)
     for seed in iter_range:
         # try:
-        if config["TEST_KWARGS"]["ik"] and config["ENV_NAME"] == "overcooked":  # want to load from ik model if we're testing ik model on overcooked
-            load_path = f"ckpts/ippo/{config['ENV_NAME']}/cramped_room_9/ik{config['TEST_KWARGS']['ik']}/{config['ENV_KWARGS']['random_reset_fn']}/graph{config['GRAPH_NET']}"
+        if config["TEST_KWARGS"]["ik"] and is_overcooked_env(config["ENV_NAME"]):
+            load_path = (
+                f"ckpts/ippo/{config['ENV_NAME']}/"
+                f"{default_reference_layout(config['ENV_NAME'])}/"
+                f"ik{config['TEST_KWARGS']['ik']}/"
+                f"{config['ENV_KWARGS']['random_reset_fn']}/"
+                f"graph{config['GRAPH_NET']}"
+            )
         else:
             load_path = filepath
         try:
@@ -382,7 +321,7 @@ def main(config):
     # Initialize environment and network
     ##################
     env = initialize_environment(config)
-    env = LogWrapper(env, env_params={'random_reset_fn': config['ENV_KWARGS']['random_reset_fn']})
+    env = wrap_env(env, config)
     network = ActorCriticRNN(env.action_space("agent_0").n, config=config)
 
     
@@ -459,7 +398,7 @@ def main(config):
                 action_1.append(4)
                 action_probs_0.append(jnp.ones(env.action_space("agent_0").n) / env.action_space("agent_0").n)
                 action_probs_1.append(jnp.ones(env.action_space("agent_1").n) / env.action_space("agent_1").n)
-                env_images = [render_fn(s) for s in env_states]
+                env_images = render_env_states(config["ENV_NAME"], env_states)
                 traj_rewards = jnp.cumsum(jnp.array(traj_rewards))
                 
                 frames = []

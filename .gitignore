@@ -172,3 +172,8 @@ cython_debug/
 
 outputs/
 outputs/*
+_archive/
+ckpts/
+wandb/
+logs/
+.jax_cache/

@@ -1,6 +1,5 @@
 from typing import Sequence, NamedTuple, Any
 import flax.linen as nn
-from graph_layer import GATLayer, GCNLayer, make_graph
 import jax
 import jax.numpy as jnp
 from flax.linen.initializers import constant, orthogonal
@@ -9,7 +8,22 @@ import distrax
 from pdb import set_trace as T
 import functools
 from typing import Sequence, NamedTuple, Any, Dict
+from env_adapter import is_overcooked_env
 
+try:
+    from graph_layer import GATLayer, GCNLayer, make_graph
+except ModuleNotFoundError:
+    GATLayer = None
+    GCNLayer = None
+    make_graph = None
+
+
+def _require_graph_layers():
+    if GATLayer is None or make_graph is None:
+        raise ImportError(
+            "Graph-based legacy CEC actors require baselines/CEC/graph_layer.py, "
+            "which is not present in this merged repo snapshot."
+        )
 
 
 class ScannedRNN(nn.Module):
@@ -49,6 +63,9 @@ class ActorCriticRNN(nn.Module):
     @nn.compact
     def __call__(self, hidden, x):
         obs, dones, agent_positions = x
+        use_large_encoder = is_overcooked_env(self.config["ENV_NAME"]) or "9" in str(
+            self.config.get("layout_name", "")
+        )
         if self.config["GRAPH_NET"]:
             batch_size, num_envs, flattened_obs_dim = obs.shape
             # if self.config["ENV_NAME"] == "overcooked":
@@ -73,14 +90,14 @@ class ActorCriticRNN(nn.Module):
             # embedding = nn.relu(embedding)
 
             embedding = nn.Conv(
-                features=64 if "9" in self.config['layout_name'] else 2 * self.config["FC_DIM_SIZE"],
+                features=64 if use_large_encoder else 2 * self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
             )(reshaped_obs)
             embedding = nn.relu(embedding)
             embedding = nn.Conv(
-                features=32 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"],
+                features=32 if use_large_encoder else self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
@@ -106,7 +123,7 @@ class ActorCriticRNN(nn.Module):
         # )(embedding)
         # embedding = nn.relu(embedding)
         embedding = nn.Dense(
-            self.config["FC_DIM_SIZE"] * 2 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            self.config["FC_DIM_SIZE"] * 2 if use_large_encoder else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(embedding)
         embedding = nn.relu(embedding)
 
@@ -128,7 +145,7 @@ class ActorCriticRNN(nn.Module):
             self.config["GRU_HIDDEN_DIM"] // 2, kernel_init=orthogonal(2), bias_init=constant(0.0)
         )(actor_mean)
         actor_mean = nn.relu(actor_mean)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             actor_mean = nn.Dense(self.config["GRU_HIDDEN_DIM"] // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 actor_mean
             )
@@ -158,7 +175,7 @@ class ActorCriticRNN(nn.Module):
             critic
         )
         critic = nn.relu(critic)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             critic = nn.Dense(self.config["FC_DIM_SIZE"] * 3 // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 critic
             )
@@ -180,6 +197,9 @@ class ActorCriticE3T(nn.Module):
     @nn.compact
     def __call__(self, hidden, x):
         obs, dones, agent_positions = x
+        use_large_encoder = is_overcooked_env(self.config["ENV_NAME"]) or "9" in str(
+            self.config.get("layout_name", "")
+        )
         if self.config["GRAPH_NET"]:
             batch_size, num_envs, flattened_obs_dim = obs.shape
             # if self.config["ENV_NAME"] == "overcooked":
@@ -204,14 +224,14 @@ class ActorCriticE3T(nn.Module):
             # embedding = nn.relu(embedding)
 
             embedding = nn.Conv(
-                features=64 if "9" in self.config['layout_name'] else 2 * self.config["FC_DIM_SIZE"],
+                features=64 if use_large_encoder else 2 * self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
             )(reshaped_obs)
             embedding = nn.relu(embedding)
             embedding = nn.Conv(
-                features=32 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"],
+                features=32 if use_large_encoder else self.config["FC_DIM_SIZE"],
                 kernel_size=(2, 2),
                 kernel_init=orthogonal(np.sqrt(2)),
                 bias_init=constant(0.0),
@@ -237,7 +257,7 @@ class ActorCriticE3T(nn.Module):
         # )(embedding)
         # embedding = nn.relu(embedding)
         embedding = nn.Dense(
-            self.config["FC_DIM_SIZE"] * 2 if "9" in self.config['layout_name'] else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            self.config["FC_DIM_SIZE"] * 2 if use_large_encoder else self.config["FC_DIM_SIZE"], kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(embedding)
         embedding = nn.relu(embedding)
 
@@ -275,7 +295,7 @@ class ActorCriticE3T(nn.Module):
             self.config["GRU_HIDDEN_DIM"] // 2, kernel_init=orthogonal(2), bias_init=constant(0.0)
         )(actor_mean)
         actor_mean = nn.relu(actor_mean)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             actor_mean = nn.Dense(self.config["GRU_HIDDEN_DIM"] // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 actor_mean
             )
@@ -305,7 +325,7 @@ class ActorCriticE3T(nn.Module):
             critic
         )
         critic = nn.relu(critic)
-        if self.config["ENV_NAME"] == "overcooked":
+        if is_overcooked_env(self.config["ENV_NAME"]):
             critic = nn.Dense(self.config["FC_DIM_SIZE"] * 3 // 4, kernel_init=orthogonal(2), bias_init=constant(0.0))(
                 critic
             )
@@ -334,6 +354,7 @@ class GraphActor(nn.Module):
         '''
         Takes flattened observation as input (h * w * c)
         '''
+        _require_graph_layers()
         if self.activation == "relu":
             activation = nn.relu
         else:
@@ -485,6 +506,7 @@ class GraphLstmActor(nn.Module):
         '''
         Takes flattened observation as input (h * w * c)
         '''
+        _require_graph_layers()
         if self.activation == "relu":
             activation = nn.relu
         else:

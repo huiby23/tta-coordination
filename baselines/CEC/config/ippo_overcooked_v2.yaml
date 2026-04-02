@@ -1,0 +1,62 @@
+"ENV_NAME": "overcooked_v2"
+"LR": 3e-4
+"NUM_ENVS": 512
+"NUM_SEEDS": 1
+"NUM_STEPS": 100
+"FC_DIM_SIZE": 128
+"GRU_HIDDEN_DIM": 128
+"TOTAL_TIMESTEPS": 1e8
+"MAX_TRAIN_STEPS": 3e9
+"UPDATE_EPOCHS": 4
+"NUM_MINIBATCHES": 2
+"GAMMA": 0.99
+"GAE_LAMBDA": 0.95
+"CLIP_EPS": 0.2
+"SCALE_CLIP_EPS": False
+"ENT_COEF": 0.005
+"VF_COEF": 1.0
+"MOA_COEF": 1.0
+"MAX_GRAD_NORM": 0.5
+"ACTIVATION": "relu"
+"ANNEAL_LR": True
+"SEED": 0
+"ENV_KWARGS":
+  "layout": "cramped_room"
+  "max_steps": 100
+  "agent_view_size": 2
+  "random_reset": False
+  "random_agent_positions": False
+  "start_cooking_interaction": False
+  "negative_rewards": False
+  "sample_recipe_on_delivery": False
+  "indicate_successful_delivery": False
+  "force_path_planning": False
+  "random_reset_fn": "reset_all"
+  "check_held_out": False
+  "shuffle_inv_and_pot": False
+  "debug": False
+  "partial_obs": False
+  "incentivize_strat": 2
+"TRAINING": True
+"TRAIN_KWARGS":
+  "ckpt_id": 0
+  "overwrite_ckpt": True
+  "finetune": False
+  "e3t_beta": 0.55
+"TEST_KWARGS":
+  "beta": 1.0
+  "argmax": False
+  "num_trajs": 2
+  "plot": False
+  "self_play": False
+  "ik": False
+  "debug": False
+  "use_ckpt": True
+"GRAPH_NET": False
+"LSTM": True
+"FCP": False
+"FCP_KWARGS":
+  "train_oracle": True
+"ENTITY": "social-rl"
+"PROJECT": ""
+"WANDB_MODE": "disabled"
